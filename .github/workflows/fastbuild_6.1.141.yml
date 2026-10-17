@@ -1,4 +1,4 @@
-name: 6.1.141 欧加真OKI内核快速构建
+name: OnePlus12 6.1.141 Official KernelSU Built-in
 
 env:
   TZ: Asia/Shanghai
@@ -7,6 +7,9 @@ env:
   SUB_VERSION: '141'
   KERNEL_NAME: 'android14-11-o-gca13bffobf09'
   CCACHE_KEY: ccache-ecsv4-6.1.141
+  OFFICIAL_KSU_REF: 'v3.3.1'
+  OFFICIAL_KSU_COMMIT: '0c0fdb960178fa12d80d6cbcfdcb6ad8be6a865d'
+  SUSFS_COMMIT: 'fad7721e8d2e724dbe8c1f0fdcc22881fd9d5077'
 
 on:
   workflow_dispatch:
@@ -276,13 +279,14 @@ jobs:
             wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/apk_sign.patch
             patch -p2 -N -F 3 < apk_sign.patch || true
           elif [[ ${{ github.event.inputs.ksu_type }} == "ksu" ]]; then
-            echo "正在配置原版 KernelSU (tiann/KernelSU)..."
-            curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/refs/heads/main/kernel/setup.sh" | bash -s main
-            cd ./KernelSU
-            KSU_VERSION=$(expr $(curl -sI "https://api.github.com/repos/tiann/KernelSU/commits?sha=main&per_page=1" | grep -i "link:" | sed -n 's/.*page=\([0-9]*\)>; rel="last".*/\1/p') "+" 30000)
-            echo "KSUVER=$KSU_VERSION" >> $GITHUB_ENV
-            echo "ksuver=$KSU_VERSION" >> $GITHUB_OUTPUT
-            sed -i "s/DKSU_VERSION=16/DKSU_VERSION=${KSU_VERSION}/" kernel/Kbuild
+            curl --fail --location --retry 3 "https://raw.githubusercontent.com/tiann/KernelSU/${OFFICIAL_KSU_COMMIT}/kernel/setup.sh" -o setup-official-ksu.sh
+            bash setup-official-ksu.sh "$OFFICIAL_KSU_COMMIT"
+            cd KernelSU
+            test "$(git rev-parse HEAD)" = "$OFFICIAL_KSU_COMMIT"
+            KSU_VERSION=$(expr 30000 + $(git rev-list --count HEAD))
+            echo "KSUVER=$KSU_VERSION" >> "$GITHUB_ENV"
+            echo "ksuver=$KSU_VERSION" >> "$GITHUB_OUTPUT"
+            echo "Official KernelSU: $OFFICIAL_KSU_REF $OFFICIAL_KSU_COMMIT ($KSU_VERSION)"
           else
             echo "已选择无内置KernelSU模式，跳过KernelSU配置..."
           fi
@@ -293,13 +297,17 @@ jobs:
           cd kernel_workspace
           if [[ ${{ github.event.inputs.ksu_type }} != "none" ]]; then
             echo "正在添加susfs补丁..."
-            git clone --depth=1 https://github.com/cctv18/susfs4oki.git susfs4ksu -b oki-${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}
+            git init susfs4ksu
+            git -C susfs4ksu remote add origin https://github.com/cctv18/susfs4oki.git
+            git -C susfs4ksu fetch --depth=1 origin "$SUSFS_COMMIT"
+            git -C susfs4ksu checkout --detach FETCH_HEAD
+            test "$(git -C susfs4ksu rev-parse HEAD)" = "$SUSFS_COMMIT"
             wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/69_hide_stuff.patch -O ./common/69_hide_stuff.patch
             cp ./susfs4ksu/kernel_patches/50_add_susfs_in_gki-${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch ./common/
             cp ./susfs4ksu/kernel_patches/fs/* ./common/fs/
             cp ./susfs4ksu/kernel_patches/include/linux/* ./common/include/linux/
             cd ./common
-            patch -p1 -F 3 < 50_add_susfs_in_gki-${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch || true
+            patch --batch -p1 -F 3 < 50_add_susfs_in_gki-${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch
             patch -p1 -N -F 3 < 69_hide_stuff.patch || true
             cd ..
           else
@@ -309,7 +317,7 @@ jobs:
             echo "正在为原版 KernelSU (tiann/KernelSU)添加补丁..."
             cp ./susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch ./KernelSU/
             cd ./KernelSU
-            patch -p1 -F 3 < 10_enable_susfs_for_ksu.patch || true
+            patch --batch -p1 -F 3 < 10_enable_susfs_for_ksu.patch
           fi
           
       - name: 应用lz4 1.10.0 & zstd 1.5.7补丁
@@ -363,7 +371,12 @@ jobs:
       - name: 添加 KSU & 其他配置项
         run: |
           cd kernel_workspace
+          test "${{ inputs.ksu_type }}" = ksu
           echo "CONFIG_KSU=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_IKCONFIG=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_IKCONFIG_PROC=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_USB_CONFIGFS=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_USB_CONFIGFS_MASS_STORAGE=y" >> ./common/arch/arm64/configs/gki_defconfig
           if [[ "${{ github.event.inputs.susfs_enable }}" == "false" ]]; then
             echo "CONFIG_KSU_SUSFS=n" >> ./common/arch/arm64/configs/gki_defconfig
           fi
@@ -471,15 +484,15 @@ jobs:
             cd kernel_workspace/common
             # 应用 Droidspaces 容器必须补丁
             wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/droidspaces_patch/fix_sysvipc_kabi_6_7_8.patch
-            patch -p1 -F 3 < fix_sysvipc_kabi_6_7_8.patch || true
+            patch --batch -p1 -F 3 < fix_sysvipc_kabi_6_7_8.patch
             # 修补 oplus_bsp_midas 行为，避免开机崩溃
             wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/droidspaces_patch/fix_oplus_bsp_midas.patch
-            patch -p1 -F 3 < fix_oplus_bsp_midas.patch || true
+            patch --batch -p1 -F 3 < fix_oplus_bsp_midas.patch
             # 应用 NTSync 补丁
             wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/droidspaces_patch/ntsync_base.patch
             wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/droidspaces_patch/ntsync_compat_${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch
-            patch -p1 -F 3 < ntsync_base.patch || true
-            patch -p1 -F 3 < ntsync_compat_${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch || true
+            patch --batch -p1 -F 3 < ntsync_base.patch
+            patch --batch -p1 -F 3 < ntsync_compat_${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch
             # 开启 Droidspaces 容器所需内核支持
             echo "CONFIG_PID_NS=y" >> ./arch/arm64/configs/gki_defconfig
             echo "CONFIG_IPC_NS=y" >> ./arch/arm64/configs/gki_defconfig
@@ -624,7 +637,7 @@ jobs:
           sudo rm -rf /usr/local/lib/android &
           sudo rm -rf /opt/ghc &
           sudo rm -rf /opt/hostedtoolcache/CodeQL &
-          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="ccache clang" LD="ld.lld" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error gki_defconfig &&
+          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="ccache clang" LD="ld.lld" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error gki_defconfig
           make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="$(pwd)/cc-wrapper" LD="$(pwd)/ld-wrapper" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error Image
           
           # 编译后时间劫持二次校验
@@ -636,6 +649,31 @@ jobs:
           ccache -s
           echo "编译后空间:"
           df -h
+
+      - name: Verify built-in KSU and required container functions
+        run: |
+          cd kernel_workspace/common
+          test -s out/arch/arm64/boot/Image
+          for name in KSU IKCONFIG IKCONFIG_PROC USER_NS PID_NS IPC_NS SYSVIPC POSIX_MQUEUE DEVTMPFS NTSYNC VETH BRIDGE DUMMY NF_NAT IP_NF_NAT IP_NF_TARGET_MASQUERADE NETFILTER_XT_MATCH_CONNTRACK OVERLAY_FS STP LLC USB_CONFIGFS USB_CONFIGFS_MASS_STORAGE; do
+            grep -qx "CONFIG_${name}=y" out/.config || { echo "Missing built-in CONFIG_${name}"; exit 1; }
+          done
+          grep -qx '# CONFIG_MQ_IOSCHED_SSG is not set' out/.config
+          if [[ '${{ inputs.susfs_enable }}' == true ]]; then
+            grep -qx 'CONFIG_KSU_SUSFS=y' out/.config
+          fi
+          ! find . -name '*.rej' -print -quit | grep -q .
+          cp out/.config ../kernel.config
+          {
+            echo "KernelSU repository: https://github.com/tiann/KernelSU"
+            echo "KernelSU release: $OFFICIAL_KSU_REF"
+            echo "KernelSU commit: $OFFICIAL_KSU_COMMIT"
+            echo "SUSFS commit: $SUSFS_COMMIT"
+            echo "Root mode: Built-in (CONFIG_KSU=y)"
+            echo "Target: PJD110_16.0.7.200(CN01C10P02), Android 16, 6.1.141"
+            echo "DroidSpaces: standard; existing v6.4.0 baseline; v7 runtime not tested"
+            echo "Workflow commit: $GITHUB_SHA"
+            echo "Workflow run: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > ../build-manifest.txt
 
       - name: 保存新的 ccache 缓存
         if: inputs.ccache_update || steps.ccache-restore.outputs.cache-hit != 'true'
@@ -664,6 +702,7 @@ jobs:
           rm -rf ./AnyKernel3/.git
           cd AnyKernel3
           cp ../common/out/arch/arm64/boot/Image ./Image
+          cp ../kernel.config ../build-manifest.txt .
           if [[ ! -f ./Image ]]; then
             echo "未找到内核镜像文件，构建可能出错"
             exit 1
@@ -720,6 +759,18 @@ jobs:
           echo "Re-Kernel: ${{ github.event.inputs.rekernel_enable }}" >> ./ak3.log
           echo "BBG: ${{ github.event.inputs.baseband_guard }}" >> ./ak3.log
           zip -z ../$AK3_NAME < ./ak3.log
+
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: official-ksu-build-diagnostics
+          path: |
+            kernel_workspace/common/out/.config
+            kernel_workspace/build-manifest.txt
+            kernel_workspace/common/**/*.rej
+            kernel_workspace/KernelSU/**/*.rej
+          if-no-files-found: ignore
 
       - name: 上传 Ccache 调试日志
         if: always() && inputs.ccache_debug
@@ -822,7 +873,7 @@ jobs:
           #### ※※※刷写内核有风险，为防止出现意外导致手机变砖，在刷入内核前请务必用[KernelFlasher](https://github.com/capntrips/KernelFlasher)等软件备份boot等关键启动分区!※※※
           EOF
 
-          gh release create "${{ env.TAG_HEAD }}-${{ env.TIME }}" \
+          gh release create "${{ env.TAG_HEAD }}-${{ env.TIME }}" --draft \
             --repo "${{ github.repository }}" \
             --title "${{ env.TAG_HEAD }}-${{ env.FULL_VERSION }}" \
             --notes-file release_notes.md \
