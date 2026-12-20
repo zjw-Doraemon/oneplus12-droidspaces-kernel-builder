@@ -375,6 +375,8 @@ jobs:
           echo "CONFIG_KSU=y" >> ./common/arch/arm64/configs/gki_defconfig
           echo "CONFIG_IKCONFIG=y" >> ./common/arch/arm64/configs/gki_defconfig
           echo "CONFIG_IKCONFIG_PROC=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_NTFS3_FS=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_BLK_DEV_NBD=y" >> ./common/arch/arm64/configs/gki_defconfig
           echo "CONFIG_USB_CONFIGFS=y" >> ./common/arch/arm64/configs/gki_defconfig
           echo "CONFIG_USB_CONFIGFS_MASS_STORAGE=y" >> ./common/arch/arm64/configs/gki_defconfig
           if [[ "${{ github.event.inputs.susfs_enable }}" == "false" ]]; then
@@ -654,6 +656,8 @@ jobs:
         run: |
           cd kernel_workspace/common
           test -s out/arch/arm64/boot/Image
+          grep -qx 'CONFIG_NTFS3_FS=y' out/.config
+          grep -qx 'CONFIG_BLK_DEV_NBD=y' out/.config
           for name in KSU IKCONFIG IKCONFIG_PROC USER_NS PID_NS IPC_NS SYSVIPC POSIX_MQUEUE DEVTMPFS NTSYNC VETH BRIDGE DUMMY NF_NAT IP_NF_NAT IP_NF_TARGET_MASQUERADE NETFILTER_XT_MATCH_CONNTRACK OVERLAY_FS STP LLC USB_CONFIGFS USB_CONFIGFS_MASS_STORAGE; do
             grep -qx "CONFIG_${name}=y" out/.config || { echo "Missing built-in CONFIG_${name}"; exit 1; }
           done
